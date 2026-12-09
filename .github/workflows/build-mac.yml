@@ -6,7 +6,7 @@ on:
 
 jobs:
   mac:
-    runs-on: macos-13   # Mac Intel; el plugin sale universal (Intel + Apple) para macOS 10.15+
+    runs-on: macos-14   # Xcode reciente; plugin universal (Intel + Apple), minimo macOS 10.15
     steps:
       - uses: actions/checkout@v4
       - name: Compilar
