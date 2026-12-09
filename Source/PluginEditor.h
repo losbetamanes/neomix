@@ -40,6 +40,7 @@ public:
 private:
     void timerCallback() override;
     void showInside (bool show);
+    void updateLearn();
 
     NeoMixProcessor& proc;
     NeoLookAndFeel lnf;
@@ -69,6 +70,20 @@ private:
 
     juce::Label tip;
     juce::TextEditor inside;
+
+    // Modo Aprender
+    static constexpr int kSteps = 8;
+    std::array<juce::ToggleButton, 8> stepOn;
+    std::array<std::unique_ptr<ButtonAtt>, 8> stepAtt;
+    std::array<juce::TextButton, 8> stepName, stepSolo;
+    std::array<juce::Label, 8> stepRead;
+    int selStep = 0;
+
+    juce::ToggleButton manual;
+    std::unique_ptr<ButtonAtt> manualAtt;
+    juce::TextButton copyBtn;
+    struct MSlider { juce::Slider s; juce::Label l; std::unique_ptr<SliderAtt> att; };
+    std::array<MSlider, 8> msl;
 
     Meter mIn { "Entrada", Meter::Mode::level }, mOut { "Salida", Meter::Mode::level };
     Meter grPicos { "Picos", Meter::Mode::reduction }, grEses { "Eses", Meter::Mode::reduction },

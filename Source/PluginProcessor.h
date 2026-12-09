@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
+#include <array>
 #include "Dsp.h"
 #include "Profiles.h"
 
@@ -50,9 +51,11 @@ public:
 
     ChainSettings currentSettings() const;
     juce::StringArray describeChain() const;   // texto de "Ver por dentro"
+    void copyProfileToManual();
 
     // Medidores (dBFS / dB de reduccion), leidos por la interfaz.
     std::atomic<float> meterIn { -100.0f }, meterOut { -100.0f };
+    std::array<std::atomic<float>, 8> stepDeltaDb {};   // cuanto cambia el nivel cada paso (dB)
     std::atomic<float> grPicos { 0.0f }, grDeEsser { 0.0f }, grNivel { 0.0f }, autoGainDb { 0.0f };
 
 private:
@@ -70,6 +73,7 @@ private:
 
     // volumen: promedios cuadraticos lentos para igualar volumen y comparar
     float msIn = 0.0f, msChain = 0.0f, msDry = 0.0f, msFinal = 0.0f;
+    std::array<float, 8> msStepIn {}, msStepOut {};
     float msCoeff = 0.0f, gainCoeff = 0.0f, meterCoeff = 0.0f;
     float autoGain = 1.0f, autoGainTarget = 1.0f;
     float dryMatch = 1.0f, dryMatchTarget = 1.0f;

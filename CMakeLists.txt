@@ -57,3 +57,12 @@ target_link_libraries(NeoMix
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+# Prueba automatica (solo para desarrollo): cmake -DNEOMIX_TESTS=ON
+option(NEOMIX_TESTS "Compilar pruebas" OFF)
+if(NEOMIX_TESTS)
+    juce_add_console_app(NeoMixTest PRODUCT_NAME "NeoMixTest")
+    target_sources(NeoMixTest PRIVATE Tests/Test.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
+    target_compile_definitions(NeoMixTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
+    target_link_libraries(NeoMixTest PRIVATE juce::juce_audio_utils juce::juce_recommended_config_flags)
+endif()

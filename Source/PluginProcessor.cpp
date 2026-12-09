@@ -83,6 +83,27 @@ juce::AudioProcessorValueTreeState::ParameterLayout NeoMixProcessor::createLayou
                    NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f, AudioParameterFloatAttributes().withLabel ("dB")));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "igualar", 1 }, "Igualar volumen", true));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "comparar", 1 }, "Comparar", false));
+
+    // Modo Aprender: cada paso se puede apagar o escuchar solo
+    for (int i = 1; i <= 8; ++i)
+        layout.add (std::make_unique<AudioParameterBool> (ParameterID { "p" + String (i), 1 }, "Paso " + String (i), true));
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "solo", 1 }, "Solo paso", 0, 8, 0));
+
+    // Modo Manual: valores propios que reemplazan a las 4 perillas
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "manual", 1 }, "Manual", false));
+    auto fl = [&layout] (const char* id, const char* name, float lo, float hi, float def, const char* unit)
+    {
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, NormalisableRange<float> (lo, hi, 0.1f), def,
+                        AudioParameterFloatAttributes().withLabel (unit)));
+    };
+    fl ("m_hpf",   "Filtro de graves",  20.0f, 500.0f, 90.0f, "Hz");
+    fl ("m_cuthz", "Corte EQ: frecuencia", 100.0f, 2000.0f, 300.0f, "Hz");
+    fl ("m_cutdb", "Corte EQ: cantidad", -9.0f, 0.0f, -3.0f, "dB");
+    fl ("m_thr",   "Picos: umbral", -40.0f, 0.0f, -14.0f, "dB");
+    fl ("m_ratio", "Picos: relacion", 1.0f, 10.0f, 3.0f, ":1");
+    fl ("m_b1db",  "Presencia", 0.0f, 6.0f, 2.0f, "dB");
+    fl ("m_b2db",  "Aire", 0.0f, 6.0f, 2.0f, "dB");
+    fl ("m_rvb",   "Reverb", 0.0f, 40.0f, 12.0f, "%");
     return layout;
 }
 
@@ -113,6 +134,7 @@ void NeoMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     inGain  = neo::dbToGain (apvts.getRawParameterValue ("entrada")->load());
     outGain = neo::dbToGain (apvts.getRawParameterValue ("salida")->load());
     peakInMeter = peakOutMeter = 0.0f;
+    msStepIn.fill (0.0f); msStepOut.fill (0.0f);
 
     applySettings (currentSettings());
 }
@@ -120,8 +142,35 @@ void NeoMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 ChainSettings NeoMixProcessor::currentSettings() const
 {
     auto v = [this] (const char* id) { return apvts.getRawParameterValue (id)->load(); };
-    return ChainSettings::make ((int) v ("perfil"), v ("limpieza") / 100.0f, v ("control") / 100.0f,
-                                v ("brillo") / 100.0f, v ("espacio") / 100.0f);
+    auto st = ChainSettings::make ((int) v ("perfil"), v ("limpieza") / 100.0f, v ("control") / 100.0f,
+                                   v ("brillo") / 100.0f, v ("espacio") / 100.0f);
+    if (v ("manual") > 0.5f)
+    {
+        auto& p = st.p;
+        p.hpfHz = v ("m_hpf");
+        p.cut.hz = v ("m_cuthz"); p.cut.db = v ("m_cutdb");
+        p.c1On = true; p.c1Thr = v ("m_thr"); p.c1Ratio = v ("m_ratio");
+        p.boost1.db = v ("m_b1db"); p.boost2.db = v ("m_b2db");
+        if (p.rvbKind < 0) { p.rvbKind = 1; p.rvbSec = 1.5f; p.rvbPreMs = 20.0f; }
+        p.rvbMix = v ("m_rvb") / 100.0f;
+        st.compsOn = true;
+    }
+    return st;
+}
+
+void NeoMixProcessor::copyProfileToManual()
+{
+    const auto st = ChainSettings::make ((int) apvts.getRawParameterValue ("perfil")->load(), 0.5f, 0.5f, 0.5f, 0.5f);
+    const auto& p = st.p;
+    auto set = [this] (const char* id, float value)
+    {
+        if (auto* prm = apvts.getParameter (id))
+            prm->setValueNotifyingHost (prm->convertTo0to1 (value));
+    };
+    set ("m_hpf", p.hpfHz); set ("m_cuthz", p.cut.hz); set ("m_cutdb", p.cut.db);
+    set ("m_thr", p.c1Thr); set ("m_ratio", p.c1Ratio);
+    set ("m_b1db", std::max (0.0f, p.boost1.db)); set ("m_b2db", std::max (0.0f, p.boost2.db));
+    set ("m_rvb", p.rvbMix * 100.0f);
 }
 
 void NeoMixProcessor::applySettings (const ChainSettings& s)
@@ -168,6 +217,13 @@ void NeoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     float* chans[2] { buffer.getWritePointer (0), numCh > 1 ? buffer.getWritePointer (1) : nullptr };
     const float* dry[2] { dryBuffer.getReadPointer (0), numCh > 1 ? dryBuffer.getReadPointer (1) : nullptr };
 
+    bool on[8];
+    {
+        const int solo = juce::roundToInt (apvts.getRawParameterValue ("solo")->load());
+        for (int k = 0; k < 8; ++k)
+            on[k] = apvts.getRawParameterValue ("p" + juce::String (k + 1))->load() > 0.5f && (solo == 0 || solo == k + 1);
+    }
+
     const float gate = 1.0e-5f;          // ~ -50 dBFS (cuadratico): no medir silencios
     float maxGr1 = 0.0f, maxGr2 = 0.0f, maxGrDs = 0.0f;
     const float invCh = 1.0f / (float) numCh;
@@ -188,56 +244,82 @@ void NeoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         }
         sqIn *= invCh; sqDry *= invCh;
 
-        // 1) filtro de graves  2) EQ que quita
-        for (int ch = 0; ch < numCh; ++ch)
+        // Cada paso se puede apagar (Modo Aprender) y se mide cuanto cambia el nivel.
+        auto sq = [numCh, invCh] (const float* v) { float t = 0; for (int c = 0; c < numCh; ++c) t += v[c] * v[c]; return t * invCh; };
+        auto measure = [&] (int k, float before, float after)
         {
-            x[ch] = hpf.process (x[ch], ch);
-            if (cut.active()) x[ch] = cut.process (x[ch], ch);
-        }
+            if (before > gate)
+            {
+                msStepIn[(size_t) k]  = before + meterCoeff * (msStepIn[(size_t) k]  - before);
+                msStepOut[(size_t) k] = after  + meterCoeff * (msStepOut[(size_t) k] - after);
+            }
+        };
+
+        // 1) filtro de graves  2) EQ que quita
+        if (on[0]) { const float b0 = sq (x); for (int ch = 0; ch < numCh; ++ch) x[ch] = hpf.process (x[ch], ch); measure (0, b0, sq (x)); }
+        if (on[1] && cut.active()) { const float b0 = sq (x); for (int ch = 0; ch < numCh; ++ch) x[ch] = cut.process (x[ch], ch); measure (1, b0, sq (x)); }
 
         // 3) compresor de picos (detector de pico enlazado)
-        if (active.compsOn && p.c1On)
+        if (on[2] && active.compsOn && p.c1On)
         {
+            const float b0 = sq (x);
             float det = 0.0f;
             for (int ch = 0; ch < numCh; ++ch) det = juce::jmax (det, std::abs (x[ch]));
             const float g = comp1.computeGain (det);
             for (int ch = 0; ch < numCh; ++ch) x[ch] *= g;
             maxGr1 = juce::jmax (maxGr1, comp1.grDb);
+            measure (2, b0, sq (x));
         }
 
         // 4) de-esser / control de dureza
-        if (p.dsOn)
+        if (on[3] && p.dsOn)
         {
+            const float b0 = sq (x);
             deEsser.process (x, numCh);
             maxGrDs = juce::jmax (maxGrDs, deEsser.grDb);
+            measure (3, b0, sq (x));
         }
 
         // 5) compresor de nivelacion
-        if (active.compsOn && p.c2On)
+        if (on[4] && active.compsOn && p.c2On)
         {
+            const float b0 = sq (x);
             float det = 0.0f;
             for (int ch = 0; ch < numCh; ++ch) det = juce::jmax (det, std::abs (x[ch]));
             const float g = comp2.computeGain (det);
             for (int ch = 0; ch < numCh; ++ch) x[ch] *= g;
             maxGr2 = juce::jmax (maxGr2, comp2.grDb);
+            measure (4, b0, sq (x));
         }
 
         // 6) EQ que suma  7) saturacion
-        for (int ch = 0; ch < numCh; ++ch)
+        if (on[5] && (boost1.active() || boost2.active()))
         {
-            if (boost1.active()) x[ch] = boost1.process (x[ch], ch);
-            if (boost2.active()) x[ch] = boost2.process (x[ch], ch);
-            x[ch] = sat.process (x[ch], p.sat);
+            const float b0 = sq (x);
+            for (int ch = 0; ch < numCh; ++ch)
+            {
+                if (boost1.active()) x[ch] = boost1.process (x[ch], ch);
+                if (boost2.active()) x[ch] = boost2.process (x[ch], ch);
+            }
+            measure (5, b0, sq (x));
+        }
+        if (on[6] && p.sat > 0.001f)
+        {
+            const float b0 = sq (x);
+            for (int ch = 0; ch < numCh; ++ch) x[ch] = sat.process (x[ch], p.sat);
+            measure (6, b0, sq (x));
         }
 
         // 8) reverb (en paralelo, como un envio)
-        if (p.rvbKind >= 0 && p.rvbMix > 0.0005f)
+        if (on[7] && p.rvbKind >= 0 && p.rvbMix > 0.0005f)
         {
+            const float b0 = sq (x);
             float rl = 0.0f, rr = 0.0f;
             const float mono = numCh > 1 ? 0.5f * (x[0] + x[1]) : x[0];
             reverb.process (mono, rl, rr);
             if (numCh > 1) { x[0] += p.rvbMix * rl; x[1] += p.rvbMix * rr; }
             else           { x[0] += p.rvbMix * 0.5f * (rl + rr); }
+            measure (7, b0, sq (x));
         }
 
         // 9) igualar volumen: la cadena sale con el mismo volumen promedio con que entro
@@ -287,6 +369,8 @@ void NeoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     peakInMeter = peakOutMeter = 0.0f;
     grPicos.store (maxGr1); grNivel.store (maxGr2); grDeEsser.store (maxGrDs);
     autoGainDb.store (neo::gainToDb (autoGain));
+    for (size_t k = 0; k < 8; ++k)
+        stepDeltaDb[k].store (msStepIn[k] > 1.0e-10f ? 10.0f * std::log10 (juce::jmax (msStepOut[k], 1.0e-12f) / msStepIn[k]) : 0.0f);
 }
 
 //==============================================================================

@@ -175,7 +175,7 @@ NeoMixEditor::NeoMixEditor (NeoMixProcessor& p) : AudioProcessorEditor (&p), pro
     compararAtt = std::make_unique<ButtonAtt> (proc.apvts, "comparar", comparar);
     addAndMakeVisible (comparar);
 
-    verDentro.setButtonText ("Ver por dentro");
+    verDentro.setButtonText ("Modo Aprender");
     verDentro.setClickingTogglesState (true);
     verDentro.onClick = [this] { showInside (verDentro.getToggleState()); };
     addAndMakeVisible (verDentro);
@@ -193,6 +193,55 @@ NeoMixEditor::NeoMixEditor (NeoMixProcessor& p) : AudioProcessorEditor (&p), pro
 
     for (auto* m : { &mIn, &mOut, &grPicos, &grEses, &grNivel }) addAndMakeVisible (*m);
 
+    static const char* stepNames[8] = { "1 Filtro de graves", "2 EQ que quita", "3 Compresor de picos", "4 De-esser",
+                                        "5 Compresor de nivelaci\xc3\xb3n", "6 EQ que suma", "7 Saturaci\xc3\xb3n", "8 Reverb" };
+    for (int k = 0; k < 8; ++k)
+    {
+        stepOn[(size_t) k].setButtonText ("");
+        stepAtt[(size_t) k] = std::make_unique<ButtonAtt> (proc.apvts, "p" + juce::String (k + 1), stepOn[(size_t) k]);
+        stepName[(size_t) k].setButtonText (u8 (stepNames[k]));
+        stepName[(size_t) k].onClick = [this, k] { selStep = k; updateLearn(); };
+        stepSolo[(size_t) k].setButtonText ("Solo");
+        stepSolo[(size_t) k].onClick = [this, k]
+        {
+            if (auto* prm = proc.apvts.getParameter ("solo"))
+            {
+                const int cur = juce::roundToInt (proc.apvts.getRawParameterValue ("solo")->load());
+                prm->setValueNotifyingHost (prm->convertTo0to1 ((float) (cur == k + 1 ? 0 : k + 1)));
+            }
+        };
+        stepRead[(size_t) k].setFont (juce::FontOptions (12.0f));
+        stepRead[(size_t) k].setColour (juce::Label::textColourId, kDim);
+        for (juce::Component* comp : std::initializer_list<juce::Component*> { &stepOn[(size_t) k], &stepName[(size_t) k], &stepSolo[(size_t) k], &stepRead[(size_t) k] })
+            addChildComponent (*comp);
+    }
+
+    manual.setButtonText ("Manual (reemplaza las 4 perillas)");
+    manualAtt = std::make_unique<ButtonAtt> (proc.apvts, "manual", manual);
+    addChildComponent (manual);
+    copyBtn.setButtonText ("Copiar valores del perfil");
+    copyBtn.onClick = [this] { proc.copyProfileToManual(); };
+    addChildComponent (copyBtn);
+    {
+        struct D { const char* id; const char* name; const char* unit; };
+        static const D d[8] = { { "m_hpf", "Graves (filtro)", " Hz" }, { "m_cuthz", "Corte: frecuencia", " Hz" }, { "m_cutdb", "Corte: cantidad", " dB" },
+                                { "m_thr", "Picos: umbral", " dB" }, { "m_ratio", "Picos: relaci\xc3\xb3n", ":1" }, { "m_b1db", "Presencia", " dB" },
+                                { "m_b2db", "Aire", " dB" }, { "m_rvb", "Reverb", " %" } };
+        for (size_t k = 0; k < 8; ++k)
+        {
+            auto& m = msl[k];
+            m.s.setSliderStyle (juce::Slider::LinearHorizontal);
+            m.s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 18);
+            m.s.setTextValueSuffix (d[k].unit);
+            m.s.setColour (juce::Slider::trackColourId, kGold);
+            m.s.setColour (juce::Slider::thumbColourId, kText);
+            m.att = std::make_unique<SliderAtt> (proc.apvts, d[k].id, m.s);
+            m.l.setText (u8 (d[k].name), juce::dontSendNotification);
+            m.l.setFont (juce::FontOptions (12.5f));
+            addChildComponent (m.s); addChildComponent (m.l);
+        }
+    }
+
     startTimerHz (15);
 }
 
@@ -204,12 +253,36 @@ NeoMixEditor::~NeoMixEditor()
 void NeoMixEditor::showInside (bool show)
 {
     inside.setVisible (show);
-    if (show)
+    for (int k = 0; k < 8; ++k)
     {
-        inside.setText (proc.describeChain().joinIntoString ("\n\n"), false);
-        inside.moveCaretToTop (false);
+        stepOn[(size_t) k].setVisible (show); stepName[(size_t) k].setVisible (show);
+        stepSolo[(size_t) k].setVisible (show); stepRead[(size_t) k].setVisible (show);
     }
+    manual.setVisible (show); copyBtn.setVisible (show);
+    for (auto& m : msl) { m.s.setVisible (show); m.l.setVisible (show); }
+    verDentro.setButtonText (show ? "Volver" : "Modo Aprender");
+    if (show) updateLearn();
+    setSize (680, show ? 880 : 520);
     resized();
+}
+
+void NeoMixEditor::updateLearn()
+{
+    const auto lines = proc.describeChain();
+    inside.setText (selStep < lines.size() ? lines[selStep] : juce::String(), false);
+    const int soloNow = juce::roundToInt (proc.apvts.getRawParameterValue ("solo")->load());
+    for (int k = 0; k < 8; ++k)
+    {
+        stepName[(size_t) k].setToggleState (k == selStep, juce::dontSendNotification);
+        stepSolo[(size_t) k].setToggleState (soloNow == k + 1, juce::dontSendNotification);
+        juce::String t;
+        const float d = proc.stepDeltaDb[(size_t) k].load();
+        if (k == 2)      t = u8 ("baja ") + juce::String (proc.grPicos.load(), 1) + " dB los golpes";
+        else if (k == 3) t = u8 ("baja ") + juce::String (proc.grDeEsser.load(), 1) + " dB la zona dura";
+        else if (k == 4) t = u8 ("baja ") + juce::String (proc.grNivel.load(), 1) + " dB lo fuerte";
+        else             t = u8 ("cambia el volumen ") + (d >= 0 ? "+" : "") + juce::String (d, 1) + " dB";
+        stepRead[(size_t) k].setText (t, juce::dontSendNotification);
+    }
 }
 
 void NeoMixEditor::timerCallback()
@@ -227,10 +300,7 @@ void NeoMixEditor::timerCallback()
         tip.setText (u8 (neo::profiles()[(size_t) prof].tip), juce::dontSendNotification);
     }
     if (inside.isVisible())
-    {
-        const auto txt = proc.describeChain().joinIntoString ("\n\n");
-        if (txt != inside.getText()) { const auto pos = inside.getCaretPosition(); inside.setText (txt, false); inside.setCaretPosition (pos); }
-    }
+        updateLearn();
 }
 
 void NeoMixEditor::paint (juce::Graphics& g)
@@ -241,7 +311,7 @@ void NeoMixEditor::paint (juce::Graphics& g)
     g.drawText ("NeoMix", 20, 14, 200, 30, juce::Justification::centredLeft);
     g.setColour (kDim);
     g.setFont (juce::FontOptions (12.5f));
-    g.drawText (u8 ("cadena por instrumento · v0.1 prototipo"), 20, 40, 300, 18, juce::Justification::centredLeft);
+    g.drawText (u8 ("cadena por instrumento · v0.2 prototipo"), 20, 40, 300, 18, juce::Justification::centredLeft);
 }
 
 void NeoMixEditor::resized()
@@ -269,8 +339,29 @@ void NeoMixEditor::resized()
 
     if (inside.isVisible())
     {
-        inside.setBounds (r);
         for (auto& m : macros) { m.knob.setVisible (false); m.name.setVisible (false); m.help.setVisible (false); }
+        for (int k = 0; k < 8; ++k)
+        {
+            auto row = r.removeFromTop (30).reduced (0, 2);
+            stepOn[(size_t) k].setBounds (row.removeFromLeft (30));
+            stepName[(size_t) k].setBounds (row.removeFromLeft (210));
+            row.removeFromLeft (6);
+            stepSolo[(size_t) k].setBounds (row.removeFromLeft (56));
+            row.removeFromLeft (8);
+            stepRead[(size_t) k].setBounds (row);
+        }
+        r.removeFromTop (8);
+        inside.setBounds (r.removeFromTop (92));
+        r.removeFromTop (10);
+        auto mrow = r.removeFromTop (30);
+        manual.setBounds (mrow.removeFromLeft (290));
+        copyBtn.setBounds (mrow.removeFromRight (190));
+        for (size_t k = 0; k < 8; ++k)
+        {
+            auto row = r.removeFromTop (26);
+            msl[k].l.setBounds (row.removeFromLeft (130));
+            msl[k].s.setBounds (row);
+        }
     }
     else
     {
